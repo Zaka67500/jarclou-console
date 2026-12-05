@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-i2nD+WswsOttGo6VvaG9845yc/9sgjJBoJuQObDSmZs='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jKEwM+H5pGgszRxyAnmU6nuRdgwElTKPFTHNq+moQrI='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <title>JARCLOU – Console indépendante</title>
 <style>
@@ -155,15 +155,87 @@ async function cleDepuisAttestation(attObj) {
   const raw = new Uint8Array(65); raw[0] = 4; raw.set(x, 1); raw.set(y, 33); return { raw, flags: a.flags };
 }
 
+// ----- Recuperation de la cle publique d'une passkey EXISTANTE (sans en creer) : recuperation ECDSA P-256 -----
+// Deux assertions avec la meme passkey (deux Face ID) ; chaque signature donne 2 cles candidates ; l'intersection
+// est la cle, controlee ensuite par crypto.subtle.verify sur les deux signatures.
+const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+const G = [0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n, 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n];
+function md(a, m) { const r = a % m; return r < 0n ? r + m : r; }
+function puiss(b, e, m) { let r = 1n; b = md(b, m); while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; } return r; }
+function inv(a, m) { let [x, y, u, v] = [md(a, m), m, 1n, 0n]; while (x !== 0n) { const q = y / x; [x, y] = [y - q * x, x]; [u, v] = [v - q * u, u]; } if (y !== 1n) throw new Error('inverse'); return md(v, m); }
+function addp(p1, p2) {
+  if (!p1) return p2; if (!p2) return p1;
+  if (p1[0] === p2[0] && md(p1[1] + p2[1], P) === 0n) return null;
+  const l = p1[0] === p2[0] ? md(3n * (p1[0] * p1[0] - 1n) * inv(2n * p1[1], P), P) : md((p2[1] - p1[1]) * inv(p2[0] - p1[0], P), P);
+  const x = md(l * l - p1[0] - p2[0], P); return [x, md(l * (p1[0] - x) - p1[1], P)];
+}
+function mul(k, pt) { let r = null; for (let q = pt; k > 0n; k >>= 1n, q = addp(q, q)) if (k & 1n) r = addp(r, q); return r; }
+function versBig(u) { let v = 0n; for (const b of u) v = (v << 8n) | BigInt(b); return v; }
+function versOctets(v, n) { const u = new Uint8Array(n); for (let i = n - 1; i >= 0; i--) { u[i] = Number(v & 0xffn); v >>= 8n; } return u; }
+function lireDer(sig) {
+  const u = new Uint8Array(sig); let i = 0; const lire1 = () => { if (i >= u.length) throw new Error('signature'); return u[i++]; };
+  if (lire1() !== 0x30) throw new Error('signature'); let l = lire1(); if (l & 0x80) { if (l !== 0x81) throw new Error('signature'); l = lire1(); }
+  if (l !== u.length - i) throw new Error('signature');
+  const ent = () => { if (lire1() !== 0x02) throw new Error('signature'); const n = lire1(); if (n < 1 || n > 33 || i + n > u.length) throw new Error('signature'); const v = versBig(u.slice(i, i + n)); i += n; return v; };
+  const r = ent(), s = ent(); if (i !== u.length || r <= 0n || r >= N || s <= 0n || s >= N) throw new Error('signature'); return { r, s };
+}
+function candidats(r, s, e) {
+  const x = r, c = md(x * x * x - 3n * x + B, P), y0 = puiss(c, (P + 1n) / 4n, P);
+  if (y0 * y0 % P !== c) return [];
+  const ri = inv(r, N), u1 = md(-e * ri, N), u2 = md(s * ri, N), out = [];
+  for (const y of [y0, P - y0]) { const q = addp(mul(u1, G), mul(u2, [x, y])); if (q) out.push(hex(Uint8Array.from([4, ...versOctets(q[0], 32), ...versOctets(q[1], 32)]))); }
+  return out;
+}
+async function donneesSignees(a) { const ad = deB64u(a.authenticatorData), h = await sha256(deB64u(a.clientDataJSON)), d = new Uint8Array(ad.length + 32); d.set(ad); d.set(h, ad.length); return d; }
+async function controlerAssertion(a, challengeTexte) {
+  const cdj = JSON.parse(new TextDecoder().decode(deB64u(a.clientDataJSON)));
+  if (cdj.type !== 'webauthn.get' || cdj.origin !== ORIGINE || cdj.challenge !== b64u(await sha256(challengeTexte))) throw new Error('assertion inattendue');
+  const ad = await analyserAuthData(deB64u(a.authenticatorData)); if ((ad.flags & 0x05) !== 0x05) throw new Error('Face ID non confirmé');
+}
+// assertions : [{a: {credential, clientDataJSON, authenticatorData, signature}, challenge: texte}, ...] (meme credential)
+async function recupererCle(assertions) {
+  if (assertions.length < 2 || assertions.some(x => x.a.credential !== assertions[0].a.credential)) throw new Error('choisissez la même passkey deux fois');
+  let communs = null;
+  for (const x of assertions) {
+    await controlerAssertion(x.a, x.challenge);
+    const { r, s } = lireDer(deB64u(x.a.signature)), e = versBig(await sha256(await donneesSignees(x.a)));
+    const c = candidats(r, s, e); communs = communs ? communs.filter(k => c.includes(k)) : c;
+  }
+  if (!communs || communs.length !== 1) throw new Error('clé non déterminée');
+  const raw = Uint8Array.from(communs[0].match(/../g), h => parseInt(h, 16));
+  const cle = await crypto.subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  for (const x of assertions) {
+    const { r, s } = lireDer(deB64u(x.a.signature)), brut = new Uint8Array(64); brut.set(versOctets(r, 32)); brut.set(versOctets(s, 32), 32);
+    if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cle, brut, await donneesSignees(x.a))) throw new Error('signature non vérifiée');
+  }
+  return raw;
+}
+// Role inscrit dans user.id des NOUVELLES passkeys ('jarclou-<role>-' + aleatoire) ; null pour les anciennes (aleatoire).
+function roleDuHandle(h) {
+  if (!h || !h.byteLength) return null;
+  const m = /^jarclou-(catalogue|approbation)-/.exec(String.fromCharCode(...new Uint8Array(h).slice(0, 24))); return m ? m[1] : null;
+}
+
 // ===== Interface (textContent uniquement) =====
 function el(tag, texte, cls) { const e = document.createElement(tag); if (texte !== undefined) e.textContent = texte; if (cls) e.className = cls; return e; }
-function stocker(role, id) { try { localStorage.setItem('jarclou-cred-' + role, id); } catch (e) { } }
-function lire(role) { try { return localStorage.getItem('jarclou-cred-' + role); } catch (e) { return null; } }
+// Memorisation LOCALE de donnees publiques seulement (identifiant de passkey, cle publique, empreinte courte).
+function memoriser(role, d) { try { localStorage.setItem('jarclou-ident-' + role, JSON.stringify(d)); } catch (e) { } }
+function memoire(role) {
+  try {
+    const d = JSON.parse(localStorage.getItem('jarclou-ident-' + role) || 'null');
+    if (d && typeof d.credential === 'string' && B64U.test(d.credential) && (d.cle === undefined || /^04[0-9a-f]{128}$/.test(d.cle))) return d;
+    const ancien = localStorage.getItem('jarclou-cred-' + role); return ancien && B64U.test(ancien) ? { credential: ancien } : null;
+  } catch (e) { return null; }
+}
 function aleatoire(n) { return crypto.getRandomValues(new Uint8Array(n)); }
-async function assertion(challengeTexte, role) {
-  const id = lire(role);
+async function assertion(challengeTexte, role, credential) {
+  const id = credential || (memoire(role) || {}).credential;
   const a = await navigator.credentials.get({ publicKey: { challenge: await sha256(challengeTexte), rpId: RPID, userVerification: 'required', timeout: 120000,
     allowCredentials: id && B64U.test(id) ? [{ type: 'public-key', id: deB64u(id) }] : [] } });
+  const autre = roleDuHandle(a.response.userHandle);
+  if (autre && autre !== role) throw new Error('passkey « ' + autre + ' » choisie : choisissez « jarclou-' + role + ' »');
   return { credential: b64u(a.rawId), clientDataJSON: b64u(a.response.clientDataJSON), authenticatorData: b64u(a.response.authenticatorData), signature: b64u(a.response.signature) };
 }
 function sortieRetour(zone, url, texte) {
@@ -171,26 +243,43 @@ function sortieRetour(zone, url, texte) {
   if (url) { const b = el('button', 'Envoyer à JARCLOU Mobile'); b.onclick = () => location.assign(url); zone.append(b); }
   else zone.append(el('p', 'Adresse de réception non configurée : recopiez le texte.', 'ko'));
 }
+async function afficherIdentifiant(role, d, zone, titre) {
+  zone.textContent = '';
+  zone.append(el('p', titre, 'ok'));
+  if (!d.cle) { zone.append(el('p', 'Clé publique non mémorisée ici : utilisez « Retrouver ».', 'petit')); return; }
+  zone.append(el('p', 'Empreinte courte (à comparer avec l\'installateur) :'), el('p', await empreinteCourte(Uint8Array.from(d.cle.match(/../g), h => parseInt(h, 16))), 'code'),
+    el('p', 'Clé publique (point brut, 130 caractères) :'), el('p', d.cle, 'code'));
+  sortieRetour(zone, construireRetour(RECEPTION, 'm2e', [role, d.cle, d.credential]), role + ' ' + d.cle + ' ' + d.credential);
+}
+async function recuperer(role, zone) {
+  zone.textContent = ''; zone.append(el('p', 'Choisissez « jarclou-' + role + ' » dans la liste, deux fois de suite (deux Face ID).', 'petit'));
+  const liste = [];
+  for (let k = 0; k < 2; k++) {
+    const c = 'JARCLOU-MAINT2-RECUPERATION|v1|' + role + '|' + hex(aleatoire(16));
+    liste.push({ a: await assertion(c, role, liste.length ? liste[0].a.credential : null), challenge: c });
+  }
+  const raw = await recupererCle(liste), d = { credential: liste[0].a.credential, cle: hex(raw) };
+  memoriser(role, d); await afficherIdentifiant(role, d, zone, 'Identifiant « ' + role + ' » retrouvé (aucune nouvelle passkey créée).');
+}
 async function enroler(role, zone) {
+  const pre = new TextEncoder().encode('jarclou-' + role + '-'), uid = new Uint8Array(pre.length + 8); uid.set(pre); uid.set(aleatoire(8), pre.length);
   const c = await navigator.credentials.create({ publicKey: {
-    rp: { id: RPID, name: 'JARCLOU console' }, user: { id: aleatoire(16), name: 'jarclou-' + role, displayName: 'JARCLOU ' + role },
+    rp: { id: RPID, name: 'JARCLOU console' }, user: { id: uid, name: 'jarclou-' + role, displayName: 'JARCLOU ' + role },
     challenge: aleatoire(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000, attestation: 'none',
     authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', requireResidentKey: true, userVerification: 'required' } } });
   const att = await cleDepuisAttestation(c.response.attestationObject);
   let raw = att.raw;
   if (typeof c.response.getPublicKey === 'function') { const s = c.response.getPublicKey(); if (s) { const r2 = cleDepuisSpki(s); if (hex(r2) !== hex(raw)) throw new Error('clé incohérente'); raw = r2; } }
   if (!(att.flags & 0x04)) throw new Error('vérification utilisateur absente à la création');
-  const credId = b64u(c.rawId); stocker(role, credId);
-  const court = await empreinteCourte(raw);
-  zone.append(el('p', 'Identifiant « ' + role + ' » créé.', 'ok'), el('p', 'Empreinte courte (à comparer avec l\'installateur) :'), el('p', court, 'code'),
-    el('p', 'Clé publique (point brut, 130 caractères) :'), el('p', hex(raw), 'code'));
-  sortieRetour(zone, construireRetour(RECEPTION, 'm2e', [role, hex(raw), credId]), role + ' ' + hex(raw) + ' ' + credId);
+  const d = { credential: b64u(c.rawId), cle: hex(raw) }; memoriser(role, d);
+  await afficherIdentifiant(role, d, zone, 'Identifiant « ' + role + ' » créé.');
 }
 async function demarrer() {
   const zone = document.getElementById('zone');
   if (window.top !== window.self || location.origin !== ORIGINE) { zone.append(el('p', 'Refus : page servie hors de son origine officielle ou dans un cadre. Aucune action possible.', 'ko')); return; }
   const empCat = await empreinteCatalogue(CATALOGUE);
   if (empCat !== CATALOGUE.empreinte_catalogue) { zone.append(el('p', 'Refus : catalogue embarqué incohérent.', 'ko')); return; }
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) { }
   if (location.hash.length > 1) {
     const j = lireJeton(location.hash);
     if (j.erreur) zone.append(el('p', 'Refus : ' + j.erreur, 'ko'));
@@ -201,33 +290,45 @@ async function demarrer() {
         b.disabled = true; sortie.textContent = '';
         try {
           const a = await assertion(chargeCanonique(j), 'approbation');
+          if (!memoire('approbation')) memoriser('approbation', { credential: a.credential });
           const url = construireRetour(RECEPTION, 'm2a', champsApprobation(j, a));
           sortie.append(el('p', 'Approbation signée.', 'ok')); sortieRetour(sortie, url, champsApprobation(j, a).join('.'));
           if (url) location.assign(url);
-        } catch (e) { sortie.append(el('p', 'Annulé ou refusé : ' + (e && e.name ? e.name : 'erreur'), 'ko')); b.disabled = false; }
+        } catch (e) { sortie.append(el('p', 'Annulé ou refusé : ' + (e && e.message ? e.message : e && e.name ? e.name : 'erreur'), 'ko')); b.disabled = false; }
       };
       zone.append(d, b, sortie);
     }
   }
-  const det = el('details'); det.append(el('summary', 'Enrôlement et signature du catalogue'));
+  const det = el('details'); det.append(el('summary', 'Identifiants et signature du catalogue'));
   det.append(el('p', 'Catalogue v' + CATALOGUE.version + ' – empreinte courte : ' + empCat.slice(0, 16).toUpperCase().match(/.{4}/g).join('-'), 'petit'));
+  det.append(el('p', 'Vos passkeys restent dans le trousseau iCloud même si cette page les oublie : utilisez « Retrouver », ne recréez pas.', 'petit'));
   for (const role of ['catalogue', 'approbation']) {
-    const b = el('button', 'Créer l\'identifiant « ' + role + ' »', 'second'), z = el('div');
-    b.onclick = async () => { b.disabled = true; try { await enroler(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); b.disabled = false; } };
-    det.append(b, z);
+    det.append(el('h2', 'Identifiant « ' + role + ' »'));
+    const z = el('div'), d = memoire(role);
+    if (d) await afficherIdentifiant(role, d, z, 'Mémorisé sur cet appareil.'); else z.append(el('p', 'Non mémorisé sur ce navigateur.', 'petit'));
+    const br = el('button', 'Retrouver l\'identifiant existant (2 × Face ID)', 'second');
+    br.onclick = async () => { br.disabled = true; try { await recuperer(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); } br.disabled = false; };
+    const bc = el('button', 'Créer une NOUVELLE passkey…', 'second'); let arme = false;
+    bc.onclick = async () => {
+      if (!arme) { arme = true; bc.textContent = 'Confirmer : créer une nouvelle passkey (l\'ancienne ne servira plus)'; return; }
+      bc.disabled = true; try { await enroler(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); bc.disabled = false; }
+    };
+    det.append(z, br, bc);
   }
+  det.append(el('h2', 'Signature du catalogue'));
   const bs = el('button', 'Signer le catalogue embarqué (identifiant « catalogue »)', 'second'), zs = el('div');
   bs.onclick = async () => {
     bs.disabled = true;
     try {
       const a = await assertion(chargeCatalogue(empCat), 'catalogue');
+      if (!memoire('catalogue')) memoriser('catalogue', { credential: a.credential });
       const champs = [empCat, a.credential, a.authenticatorData, a.clientDataJSON, a.signature];
       zs.append(el('p', 'Catalogue signé.', 'ok')); sortieRetour(zs, construireRetour(RECEPTION, 'm2c', champs), champs.join('.'));
-    } catch (e) { zs.append(el('p', 'Annulé ou refusé : ' + (e && e.name ? e.name : 'erreur'), 'ko')); bs.disabled = false; }
+    } catch (e) { zs.append(el('p', 'Annulé ou refusé : ' + (e && e.message ? e.message : e && e.name ? e.name : 'erreur'), 'ko')); bs.disabled = false; }
   };
   det.append(bs, zs); if (location.hash.length <= 1) det.open = true; zone.append(det);
 }
 if (typeof document !== 'undefined') demarrer();
 if (typeof module !== 'undefined') module.exports = { CATALOGUE, RECEPTION, RPID, ORIGINE, lireJeton, chargeCanonique, chargeCatalogue, construireRetour, champsApprobation,
-  lignesAffichage, canon, empreinteCatalogue, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u };
+  lignesAffichage, canon, empreinteCatalogue, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u, recupererCle, lireDer, roleDuHandle };
 </script></body></html>
