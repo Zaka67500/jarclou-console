@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-i2nD+WswsOttGo6VvaG9845yc/9sgjJBoJuQObDSmZs='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
+<title>JARCLOU – Console indépendante</title>
+<style>
+body{font:16px/1.4 -apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#0b1320;color:#e8eef8;max-width:640px}
+h1{font-size:1.3em}h2{font-size:1.1em;margin-top:24px}
+.op{border:2px solid #f0b429;border-radius:14px;padding:14px;margin:12px 0}
+.ko{color:#ff8a8a;font-weight:600}.ok{color:#7ee2a8;font-weight:600}.petit{font-size:.85em;color:#a9b6c8}
+.code{font-family:ui-monospace,Menlo,monospace;word-break:break-all;background:#15223a;padding:8px;border-radius:8px;user-select:all}
+button{font:inherit;padding:14px;width:100%;border-radius:12px;margin-top:10px;border:0;background:#f0b429;color:#0b1320;font-weight:600}
+button.second{background:#2a3b5c;color:#e8eef8}button:disabled{opacity:.4}
+details{margin-top:24px;border-top:1px solid #2a3b5c;padding-top:8px}summary{cursor:pointer;font-weight:600}
+</style></head>
+<body><h1>JARCLOU – Console indépendante</h1>
+<p class="petit">Cette page n'envoie aucune requête réseau. Ce qu'elle affiche vient uniquement de son catalogue embarqué.</p>
+<div id="zone"></div>
+<script>
+'use strict';
+// ===== CONFIGURATION (fixee a la publication) =====
+const ORIGINE = 'https://zaka67500.github.io';
+const RPID = 'zaka67500.github.io';
+// Adresse de reception FIXE de JARCLOU Mobile (navigation, jamais de requete). Vide = affichage du texte seulement.
+const RECEPTION = 'https://pczaka.taileec4fe.ts.net/maint2/retour';
+const TTL_MAX = 3600 + 120;
+// ===== CATALOGUE EMBARQUE (genere par construire_console.py, empreintes reelles) =====
+const CATALOGUE = {
+ "version": 1,
+ "empreinte_catalogue": "4db2ce97f6ae86f490f08b977dc25aa966f723e5ae9510b2d8a242bfc3348530",
+ "operations": {
+  "RESIDENT-REDEMARRER": {
+   "description": "Arrêter puis relancer la tâche du résident JARCLOU-P0-RACCORDEMENT02, avec contrôle de l'état après relance. Aucun fichier modifié.",
+   "cibles": [
+    "Tâche planifiée JARCLOU-P0-RACCORDEMENT02"
+   ],
+   "empreinte": "d7fdefcf6383fb38e109757813d690786a5b93c9d8177f7eb6c52e4f38ea1091",
+   "retour": null,
+   "parametre": null
+  },
+  "THREAD01-BASCULE": {
+   "description": "Remplacer le fil ChatGPT du transport P0 (operator.json, champ thread) par le fil affiché ci-dessous, puis redémarrer le résident. Sauvegarde préalable ; retour automatique si le résident ne redémarre pas.",
+   "cibles": [
+    "C:\\ProgramData\\JARCLOU-P0-RACCORDEMENT02\\operator.json (champ thread)",
+    "Tâche planifiée JARCLOU-P0-RACCORDEMENT02"
+   ],
+   "empreinte": "8beeaed72d38696176c51f4ff7655332d8a76175a16627d3ea9ba503cb489c6e",
+   "retour": "RELAIS-RETOUR",
+   "parametre": "fil"
+  },
+  "RELAIS-RETOUR": {
+   "description": "Restaurer relais.py et operator.json depuis l'instantané de référence protégé (pris à l'installation de MAINT02), puis redémarrer le résident. L'état courant est sauvegardé avant restauration.",
+   "cibles": [
+    "C:\\Users\\admin\\JARCLOU_PROTEGE\\relais\\relais.py",
+    "C:\\ProgramData\\JARCLOU-P0-RACCORDEMENT02\\operator.json",
+    "Tâche planifiée JARCLOU-P0-RACCORDEMENT02"
+   ],
+   "empreinte": "1e0d6986c5128e2a947c7e86974ff886d875b5eacdd6843a3efced752c4dee90",
+   "retour": null,
+   "parametre": null
+  }
+ }
+};
+
+const HEX32 = /^[0-9a-f]{32}$/, HEX64 = /^[0-9a-f]{64}$/, OPID = /^[A-Z0-9][A-Z0-9-]{1,40}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, B64U = /^[A-Za-z0-9_-]+$/;
+
+function canon(x) {                       // identique a canonical() Python (cles triees, sans espaces)
+  if (x === null || typeof x !== 'object') return JSON.stringify(x);
+  if (Array.isArray(x)) return '[' + x.map(canon).join(',') + ']';
+  return '{' + Object.keys(x).sort().map(k => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}';
+}
+function hex(b) { return Array.from(new Uint8Array(b), v => v.toString(16).padStart(2, '0')).join(''); }
+function b64u(b) { let s = ''; for (const v of new Uint8Array(b)) s += String.fromCharCode(v); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function deB64u(s) { const t = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)); return Uint8Array.from(t, c => c.charCodeAt(0)); }
+async function sha256(data) { return new Uint8Array(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data)); }
+async function empreinteCatalogue(cat) {
+  const ops = {}; for (const k of Object.keys(cat.operations)) ops[k] = cat.operations[k].empreinte;
+  return hex(await sha256(canon({ v: 1, version: cat.version, operations: ops })));
+}
+async function empreinteCourte(raw) { const h = hex(await sha256(raw)).slice(0, 16).toUpperCase(); return h.match(/.{4}/g).join('-'); }
+
+// ----- Jeton : #id.digest.op.empreinte.echeance[.uuid-du-fil] -----
+function lireJeton(fragment, maintenant) {
+  const now = maintenant === undefined ? Math.floor(Date.now() / 1000) : maintenant;
+  const p = String(fragment || '').replace(/^#/, '').split('.');
+  if (p.length !== 5 && p.length !== 6) return { erreur: 'jeton mal formé' };
+  const [id, digest, op, empreinte, echeance, fil] = p;
+  if (!HEX32.test(id) || !HEX64.test(digest) || !OPID.test(op) || !HEX64.test(empreinte) || !/^\d{10}$/.test(echeance)) return { erreur: 'jeton invalide' };
+  if (!Object.prototype.hasOwnProperty.call(CATALOGUE.operations, op)) return { erreur: 'opération inconnue du catalogue de la console' };
+  const m = CATALOGUE.operations[op];
+  if (m.empreinte !== empreinte) return { erreur: 'empreinte du manifeste différente du catalogue de la console' };
+  if (m.parametre === 'fil') { if (fil === undefined || !UUID.test(fil)) return { erreur: 'fil candidat absent ou invalide' }; }
+  else if (fil !== undefined) return { erreur: 'paramètre inattendu pour cette opération' };
+  const e = Number(echeance);
+  if (e <= now) return { erreur: 'demande expirée' };
+  if (e - now > TTL_MAX) return { erreur: 'échéance trop lointaine' };
+  return { id, digest, op, empreinte, echeance: e, fil: m.parametre === 'fil' ? fil : null, manifeste: m };
+}
+// Charge canonique MAINT2 v1 (inchangee) ; suffixe '|fil=<uuid>' pour l'operation a parametre.
+function chargeCanonique(j) {
+  return 'JARCLOU-MAINT2|v1|' + j.id + '|' + j.digest + '|approve|' + j.op + '|' + j.echeance + '|' + j.empreinte + (j.fil ? '|fil=' + j.fil : '');
+}
+function chargeCatalogue(emp) { return 'JARCLOU-MAINT2-CATALOGUE|v1|' + emp; }
+function lignesAffichage(j) {
+  const l = ['Opération : ' + j.op, j.manifeste.description];
+  if (j.fil) l.push('Nouveau fil : https://chatgpt.com/c/' + j.fil);
+  l.push('Cibles : ' + (j.manifeste.cibles.join(' ; ') || 'aucune'));
+  l.push('Retour arrière : ' + (j.manifeste.retour || 'aucun'));
+  l.push('Empreinte : ' + j.empreinte.slice(0, 16) + '…');
+  l.push('Demande : ' + j.id.slice(0, 8) + ' – échéance ' + new Date(j.echeance * 1000).toLocaleString('fr-FR'));
+  return l;
+}
+// ----- Retour vers JARCLOU Mobile : navigation avec l'assertion en base64url dans le fragment -----
+function adresseValide(base) { return typeof base === 'string' && /^https:\/\/[a-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._\/-]*)?$/.test(base); }
+function construireRetour(base, genre, champs) {
+  if (!adresseValide(base)) return null;
+  if (!['m2a', 'm2e', 'm2c'].includes(genre) || !champs.every(c => typeof c === 'string' && B64U.test(c))) return null;
+  return base + '#' + [genre].concat(champs).join('.');
+}
+function champsApprobation(j, cred) { return [j.id, cred.credential, cred.authenticatorData, cred.clientDataJSON, cred.signature]; }
+
+// ----- Cle publique a l'enrolement : SPKI (getPublicKey) ou, a defaut, CBOR de l'attestation -----
+const SPKI_P256 = '3059301306072a8648ce3d020106082a8648ce3d030107034200';
+function cleDepuisSpki(spki) { const h = hex(spki); if (h.length !== 182 || !h.startsWith(SPKI_P256 + '04')) throw new Error('SPKI P-256 attendu'); return new Uint8Array(spki).slice(-65); }
+function cbor(buf) {
+  let i = 0; const u = buf;
+  function lg(ai) { if (ai < 24) return ai; let n = ai === 24 ? 1 : ai === 25 ? 2 : ai === 26 ? 4 : 0; if (!n) throw new Error('CBOR'); let v = 0; for (let k = 0; k < n; k++) v = v * 256 + u[i++]; return v; }
+  function item() {
+    if (i >= u.length) throw new Error('CBOR tronqué');
+    const b = u[i++], t = b >> 5, ai = b & 31;
+    if (t === 7) { if (ai === 20) return false; if (ai === 21) return true; if (ai === 22) return null; throw new Error('CBOR'); }
+    const n = lg(ai);
+    if (t === 0) return n; if (t === 1) return -1 - n;
+    if (t === 2) { if (i + n > u.length) throw new Error('CBOR tronqué'); const r = u.slice(i, i + n); i += n; return r; }
+    if (t === 3) { if (i + n > u.length) throw new Error('CBOR tronqué'); const r = new TextDecoder().decode(u.slice(i, i + n)); i += n; return r; }
+    if (t === 4) { const a = []; for (let k = 0; k < n; k++) a.push(item()); return a; }
+    if (t === 5) { const m = new Map(); for (let k = 0; k < n; k++) { const kk = item(); m.set(kk, item()); } return m; }
+    throw new Error('CBOR');
+  }
+  const v = item(); return { v, fin: i };
+}
+async function analyserAuthData(ad) {
+  ad = new Uint8Array(ad);
+  if (ad.length < 37) throw new Error('authenticatorData trop court');
+  if (hex(ad.slice(0, 32)) !== hex(await sha256(RPID))) throw new Error('rpId inattendu');
+  return { flags: ad[32], compteur: ((ad[33] << 24) >>> 0) + (ad[34] << 16) + (ad[35] << 8) + ad[36], reste: ad.slice(37) };
+}
+async function cleDepuisAttestation(attObj) {
+  const m = cbor(new Uint8Array(attObj)).v; const ad = m.get('authData'); const a = await analyserAuthData(ad);
+  if (!(a.flags & 0x40)) throw new Error('données d\'identifiant absentes');
+  const r = a.reste, l = (r[16] << 8) + r[17], cose = cbor(r.slice(18 + l)).v;
+  if (cose.get(1) !== 2 || cose.get(3) !== -7 || cose.get(-1) !== 1) throw new Error('clé ES256 P-256 attendue');
+  const x = cose.get(-2), y = cose.get(-3); if (!x || !y || x.length !== 32 || y.length !== 32) throw new Error('coordonnées invalides');
+  const raw = new Uint8Array(65); raw[0] = 4; raw.set(x, 1); raw.set(y, 33); return { raw, flags: a.flags };
+}
+
+// ===== Interface (textContent uniquement) =====
+function el(tag, texte, cls) { const e = document.createElement(tag); if (texte !== undefined) e.textContent = texte; if (cls) e.className = cls; return e; }
+function stocker(role, id) { try { localStorage.setItem('jarclou-cred-' + role, id); } catch (e) { } }
+function lire(role) { try { return localStorage.getItem('jarclou-cred-' + role); } catch (e) { return null; } }
+function aleatoire(n) { return crypto.getRandomValues(new Uint8Array(n)); }
+async function assertion(challengeTexte, role) {
+  const id = lire(role);
+  const a = await navigator.credentials.get({ publicKey: { challenge: await sha256(challengeTexte), rpId: RPID, userVerification: 'required', timeout: 120000,
+    allowCredentials: id && B64U.test(id) ? [{ type: 'public-key', id: deB64u(id) }] : [] } });
+  return { credential: b64u(a.rawId), clientDataJSON: b64u(a.response.clientDataJSON), authenticatorData: b64u(a.response.authenticatorData), signature: b64u(a.response.signature) };
+}
+function sortieRetour(zone, url, texte) {
+  zone.append(el('p', 'Texte de secours (à copier si la navigation échoue) :', 'petit'), el('p', texte, 'code'));
+  if (url) { const b = el('button', 'Envoyer à JARCLOU Mobile'); b.onclick = () => location.assign(url); zone.append(b); }
+  else zone.append(el('p', 'Adresse de réception non configurée : recopiez le texte.', 'ko'));
+}
+async function enroler(role, zone) {
+  const c = await navigator.credentials.create({ publicKey: {
+    rp: { id: RPID, name: 'JARCLOU console' }, user: { id: aleatoire(16), name: 'jarclou-' + role, displayName: 'JARCLOU ' + role },
+    challenge: aleatoire(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000, attestation: 'none',
+    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', requireResidentKey: true, userVerification: 'required' } } });
+  const att = await cleDepuisAttestation(c.response.attestationObject);
+  let raw = att.raw;
+  if (typeof c.response.getPublicKey === 'function') { const s = c.response.getPublicKey(); if (s) { const r2 = cleDepuisSpki(s); if (hex(r2) !== hex(raw)) throw new Error('clé incohérente'); raw = r2; } }
+  if (!(att.flags & 0x04)) throw new Error('vérification utilisateur absente à la création');
+  const credId = b64u(c.rawId); stocker(role, credId);
+  const court = await empreinteCourte(raw);
+  zone.append(el('p', 'Identifiant « ' + role + ' » créé.', 'ok'), el('p', 'Empreinte courte (à comparer avec l\'installateur) :'), el('p', court, 'code'),
+    el('p', 'Clé publique (point brut, 130 caractères) :'), el('p', hex(raw), 'code'));
+  sortieRetour(zone, construireRetour(RECEPTION, 'm2e', [role, hex(raw), credId]), role + ' ' + hex(raw) + ' ' + credId);
+}
+async function demarrer() {
+  const zone = document.getElementById('zone');
+  if (window.top !== window.self || location.origin !== ORIGINE) { zone.append(el('p', 'Refus : page servie hors de son origine officielle ou dans un cadre. Aucune action possible.', 'ko')); return; }
+  const empCat = await empreinteCatalogue(CATALOGUE);
+  if (empCat !== CATALOGUE.empreinte_catalogue) { zone.append(el('p', 'Refus : catalogue embarqué incohérent.', 'ko')); return; }
+  if (location.hash.length > 1) {
+    const j = lireJeton(location.hash);
+    if (j.erreur) zone.append(el('p', 'Refus : ' + j.erreur, 'ko'));
+    else {
+      const d = el('div', undefined, 'op'); for (const t of lignesAffichage(j)) d.append(el('p', t));
+      const b = el('button', 'Approuver avec Face ID'), sortie = el('div');
+      b.onclick = async () => {
+        b.disabled = true; sortie.textContent = '';
+        try {
+          const a = await assertion(chargeCanonique(j), 'approbation');
+          const url = construireRetour(RECEPTION, 'm2a', champsApprobation(j, a));
+          sortie.append(el('p', 'Approbation signée.', 'ok')); sortieRetour(sortie, url, champsApprobation(j, a).join('.'));
+          if (url) location.assign(url);
+        } catch (e) { sortie.append(el('p', 'Annulé ou refusé : ' + (e && e.name ? e.name : 'erreur'), 'ko')); b.disabled = false; }
+      };
+      zone.append(d, b, sortie);
+    }
+  }
+  const det = el('details'); det.append(el('summary', 'Enrôlement et signature du catalogue'));
+  det.append(el('p', 'Catalogue v' + CATALOGUE.version + ' – empreinte courte : ' + empCat.slice(0, 16).toUpperCase().match(/.{4}/g).join('-'), 'petit'));
+  for (const role of ['catalogue', 'approbation']) {
+    const b = el('button', 'Créer l\'identifiant « ' + role + ' »', 'second'), z = el('div');
+    b.onclick = async () => { b.disabled = true; try { await enroler(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); b.disabled = false; } };
+    det.append(b, z);
+  }
+  const bs = el('button', 'Signer le catalogue embarqué (identifiant « catalogue »)', 'second'), zs = el('div');
+  bs.onclick = async () => {
+    bs.disabled = true;
+    try {
+      const a = await assertion(chargeCatalogue(empCat), 'catalogue');
+      const champs = [empCat, a.credential, a.authenticatorData, a.clientDataJSON, a.signature];
+      zs.append(el('p', 'Catalogue signé.', 'ok')); sortieRetour(zs, construireRetour(RECEPTION, 'm2c', champs), champs.join('.'));
+    } catch (e) { zs.append(el('p', 'Annulé ou refusé : ' + (e && e.name ? e.name : 'erreur'), 'ko')); bs.disabled = false; }
+  };
+  det.append(bs, zs); if (location.hash.length <= 1) det.open = true; zone.append(det);
+}
+if (typeof document !== 'undefined') demarrer();
+if (typeof module !== 'undefined') module.exports = { CATALOGUE, RECEPTION, RPID, ORIGINE, lireJeton, chargeCanonique, chargeCatalogue, construireRetour, champsApprobation,
+  lignesAffichage, canon, empreinteCatalogue, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u };
+</script></body></html>
