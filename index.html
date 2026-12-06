@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-C9QsfNH8IGSddSKrav2Hu96xiDr/DAF703HJL6F0IDA='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-4uxFTOl34g5IxRpoYPQz4Qfh2IwR1jHsRVX+zskq+9w='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <title>JARCLOU – Console indépendante</title>
 <style>
@@ -114,6 +114,18 @@ const CATALOGUE = {
    "max_octets": 2000000,
    "empreinte": "c4163e9f08e2ccc487d62fcad0e86733bf8a2ade154246bff216bf69fdb334b3"
   }
+ }
+};
+// ===== PASSKEYS ENROLEES (epinglees a la publication par construire_console.py, donnees publiques) =====
+// Chaque role n'accepte QUE sa passkey (allowCredentials) ; la signature est en plus verifiee avec la cle publique enrolee.
+const ENROLES = {
+ "catalogue": {
+  "credential": "hFZ2gMVlvs7qeiohemo2MVWq8r0",
+  "cle": "046b4c0fb186dc6e71c61d733ea020bc35f7836488addfd6218a25017dd4260884f07b3e700ef9ff0b2990656e3efeb9a1f30910e1c1f52242b3c29f2f0bd53982"
+ },
+ "approbation": {
+  "credential": "-zgDvf6utqsABxAzi-Kif3v-oBU",
+  "cle": "04e0c5d2031d6e62f7a0fef5631931bc1a3692a8856174a32d2be87829bcc827f1c550b37cd8c4383efcab5eba1e12c95ee1aab992ae030544959560b54065710f"
  }
 };
 
@@ -344,59 +356,46 @@ function roleDuHandle(h) {
 
 // ===== Interface (textContent uniquement) =====
 function el(tag, texte, cls) { const e = document.createElement(tag); if (texte !== undefined) e.textContent = texte; if (cls) e.className = cls; return e; }
-// Memorisation LOCALE de donnees publiques seulement (identifiant de passkey, cle publique, empreinte courte).
-function memoriser(role, d) { try { localStorage.setItem('jarclou-ident-' + role, JSON.stringify(d)); } catch (e) { } }
-function memoire(role) {
-  try {
-    const d = JSON.parse(localStorage.getItem('jarclou-ident-' + role) || 'null');
-    if (d && typeof d.credential === 'string' && B64U.test(d.credential) && (d.cle === undefined || /^04[0-9a-f]{128}$/.test(d.cle))) return d;
-    const ancien = localStorage.getItem('jarclou-cred-' + role); return ancien && B64U.test(ancien) ? { credential: ancien } : null;
-  } catch (e) { return null; }
-}
 function aleatoire(n) { return crypto.getRandomValues(new Uint8Array(n)); }
-async function assertion(challengeTexte, role, credential) {
-  const id = credential || (memoire(role) || {}).credential;
+function enrole(role) {
+  const e = Object.prototype.hasOwnProperty.call(ENROLES, role) ? ENROLES[role] : null;
+  if (!e || !B64U.test(e.credential) || !/^04[0-9a-f]{128}$/.test(e.cle)) throw new Error('rôle sans passkey enrôlée : ' + role);
+  return e;
+}
+// Verifie la signature d'une assertion avec la cle publique ENROLEE du role (refus de toute autre passkey).
+async function verifierAvecCleEnrolee(a, role) {
+  const e = enrole(role);
+  if (a.credential !== e.credential) throw new Error('passkey non enrôlée pour « ' + role + ' » : refus');
+  const cle = await crypto.subtle.importKey('raw', Uint8Array.from(e.cle.match(/../g), h => parseInt(h, 16)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const { r, s } = lireDer(deB64u(a.signature)), brut = new Uint8Array(64); brut.set(versOctets(r, 32)); brut.set(versOctets(s, 32), 32);
+  if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cle, brut, await donneesSignees(a))) throw new Error('signature non conforme à la clé enrôlée « ' + role + ' »');
+}
+async function assertion(challengeTexte, role) {
+  const e = enrole(role);
   const a = await navigator.credentials.get({ publicKey: { challenge: await sha256(challengeTexte), rpId: RPID, userVerification: 'required', timeout: 120000,
-    allowCredentials: id && B64U.test(id) ? [{ type: 'public-key', id: deB64u(id) }] : [] } });
+    allowCredentials: [{ type: 'public-key', id: deB64u(e.credential) }] } });
   const autre = roleDuHandle(a.response.userHandle);
   if (autre && autre !== role) throw new Error('passkey « ' + autre + ' » choisie : choisissez « jarclou-' + role + ' »');
-  return { credential: b64u(a.rawId), clientDataJSON: b64u(a.response.clientDataJSON), authenticatorData: b64u(a.response.authenticatorData), signature: b64u(a.response.signature) };
+  const r = { credential: b64u(a.rawId), clientDataJSON: b64u(a.response.clientDataJSON), authenticatorData: b64u(a.response.authenticatorData), signature: b64u(a.response.signature) };
+  await controlerAssertion(r, challengeTexte);
+  await verifierAvecCleEnrolee(r, role);
+  return r;
 }
 function sortieRetour(zone, url, texte) {
   zone.append(el('p', 'Texte de secours (à copier si la navigation échoue) :', 'petit'), el('p', texte, 'code'));
   if (url) { const b = el('button', 'Envoyer à JARCLOU Mobile'); b.onclick = () => location.assign(url); zone.append(b); }
   else zone.append(el('p', 'Adresse de réception non configurée : recopiez le texte.', 'ko'));
 }
-async function afficherIdentifiant(role, d, zone, titre) {
-  zone.textContent = '';
-  zone.append(el('p', titre, 'ok'));
-  if (!d.cle) { zone.append(el('p', 'Clé publique non mémorisée ici : utilisez « Retrouver ».', 'petit')); return; }
-  zone.append(el('p', 'Empreinte courte (à comparer avec l\'installateur) :'), el('p', await empreinteCourte(Uint8Array.from(d.cle.match(/../g), h => parseInt(h, 16))), 'code'),
-    el('p', 'Clé publique (point brut, 130 caractères) :'), el('p', d.cle, 'code'));
-  sortieRetour(zone, construireRetour(RECEPTION, 'm2e', [role, d.cle, d.credential]), role + ' ' + d.cle + ' ' + d.credential);
+async function afficherEnrole(role, zone) {
+  const e = enrole(role);
+  zone.append(el('p', 'Passkey imposée par la console (aucune sélection manuelle) — empreinte courte :', 'petit'),
+    el('p', await empreinteCourte(Uint8Array.from(e.cle.match(/../g), h => parseInt(h, 16))), 'code'));
 }
-async function recuperer(role, zone) {
-  zone.textContent = ''; zone.append(el('p', 'Choisissez « jarclou-' + role + ' » dans la liste, deux fois de suite (deux Face ID).', 'petit'));
-  const liste = [];
-  for (let k = 0; k < 2; k++) {
-    const c = 'JARCLOU-MAINT2-RECUPERATION|v1|' + role + '|' + hex(aleatoire(16));
-    liste.push({ a: await assertion(c, role, liste.length ? liste[0].a.credential : null), challenge: c });
-  }
-  const raw = await recupererCle(liste), d = { credential: liste[0].a.credential, cle: hex(raw) };
-  memoriser(role, d); await afficherIdentifiant(role, d, zone, 'Identifiant « ' + role + ' » retrouvé (aucune nouvelle passkey créée).');
-}
-async function enroler(role, zone) {
-  const pre = new TextEncoder().encode('jarclou-' + role + '-'), uid = new Uint8Array(pre.length + 8); uid.set(pre); uid.set(aleatoire(8), pre.length);
-  const c = await navigator.credentials.create({ publicKey: {
-    rp: { id: RPID, name: 'JARCLOU console' }, user: { id: uid, name: 'jarclou-' + role, displayName: 'JARCLOU ' + role },
-    challenge: aleatoire(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000, attestation: 'none',
-    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', requireResidentKey: true, userVerification: 'required' } } });
-  const att = await cleDepuisAttestation(c.response.attestationObject);
-  let raw = att.raw;
-  if (typeof c.response.getPublicKey === 'function') { const s = c.response.getPublicKey(); if (s) { const r2 = cleDepuisSpki(s); if (hex(r2) !== hex(raw)) throw new Error('clé incohérente'); raw = r2; } }
-  if (!(att.flags & 0x04)) throw new Error('vérification utilisateur absente à la création');
-  const d = { credential: b64u(c.rawId), cle: hex(raw) }; memoriser(role, d);
-  await afficherIdentifiant(role, d, zone, 'Identifiant « ' + role + ' » créé.');
+// Controle de la passkey enrolee (1 Face ID, challenge aleatoire de controle, rien n'est transmis).
+async function controler(role, zone) {
+  const r = el('p', 'Contrôle en cours…', 'petit'); zone.append(r);
+  await assertion('JARCLOU-MAINT2-CONTROLE|v1|' + role + '|' + hex(aleatoire(16)), role);
+  r.textContent = 'Passkey « ' + role + ' » conforme : signature vérifiée avec la clé enrôlée.'; r.className = 'ok';
 }
 async function demarrer() {
   const zone = document.getElementById('zone');
@@ -414,7 +413,6 @@ async function demarrer() {
         b.disabled = true; sortie.textContent = '';
         try {
           const a = await assertion(chargeCanonique(j), 'approbation');
-          if (!memoire('approbation')) memoriser('approbation', { credential: a.credential });
           const url = construireRetour(RECEPTION, 'm2a', champsApprobation(j, a));
           sortie.append(el('p', 'Approbation signée.', 'ok')); sortieRetour(sortie, url, champsApprobation(j, a).join('.'));
           if (url) location.assign(url);
@@ -425,19 +423,13 @@ async function demarrer() {
   }
   const det = el('details'); det.append(el('summary', 'Identifiants et signature du catalogue'));
   det.append(el('p', 'Catalogue v' + CATALOGUE.version + ' – empreinte courte : ' + empCat.slice(0, 16).toUpperCase().match(/.{4}/g).join('-'), 'petit'));
-  det.append(el('p', 'Vos passkeys restent dans le trousseau iCloud même si cette page les oublie : utilisez « Retrouver », ne recréez pas.', 'petit'));
+  det.append(el('p', 'Les passkeys enrôlées sont fixées dans cette console : l\'iPhone ne propose que la bonne, et toute autre signature est refusée.', 'petit'));
   for (const role of ['catalogue', 'approbation']) {
-    det.append(el('h2', 'Identifiant « ' + role + ' »'));
-    const z = el('div'), d = memoire(role);
-    if (d) await afficherIdentifiant(role, d, z, 'Mémorisé sur cet appareil.'); else z.append(el('p', 'Non mémorisé sur ce navigateur.', 'petit'));
-    const br = el('button', 'Retrouver l\'identifiant existant (2 × Face ID)', 'second');
-    br.onclick = async () => { br.disabled = true; try { await recuperer(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); } br.disabled = false; };
-    const bc = el('button', 'Créer une NOUVELLE passkey…', 'second'); let arme = false;
-    bc.onclick = async () => {
-      if (!arme) { arme = true; bc.textContent = 'Confirmer : créer une nouvelle passkey (l\'ancienne ne servira plus)'; return; }
-      bc.disabled = true; try { await enroler(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : 'erreur'), 'ko')); bc.disabled = false; }
-    };
-    det.append(z, br, bc);
+    det.append(el('h2', 'Passkey « ' + role + ' »'));
+    const z = el('div'); await afficherEnrole(role, z);
+    const bk = el('button', 'Contrôler cette passkey (1 × Face ID)', 'second');
+    bk.onclick = async () => { bk.disabled = true; try { await controler(role, z); } catch (e) { z.append(el('p', 'Échec : ' + (e && e.message ? e.message : e && e.name ? e.name : 'erreur'), 'ko')); } bk.disabled = false; };
+    det.append(z, bk);
   }
   det.append(el('h2', 'Signature du catalogue'));
   const bs = el('button', 'Signer le catalogue embarqué (identifiant « catalogue »)', 'second'), zs = el('div');
@@ -445,7 +437,6 @@ async function demarrer() {
     bs.disabled = true;
     try {
       const a = await assertion(chargeCatalogue(empCat), 'catalogue');
-      if (!memoire('catalogue')) memoriser('catalogue', { credential: a.credential });
       const champs = [empCat, a.credential, a.authenticatorData, a.clientDataJSON, a.signature];
       zs.append(el('p', 'Catalogue signé.', 'ok')); sortieRetour(zs, construireRetour(RECEPTION, 'm2c', champs), champs.join('.'));
     } catch (e) { zs.append(el('p', 'Annulé ou refusé : ' + (e && e.message ? e.message : e && e.name ? e.name : 'erreur'), 'ko')); bs.disabled = false; }
@@ -454,5 +445,6 @@ async function demarrer() {
 }
 if (typeof document !== 'undefined') demarrer();
 if (typeof module !== 'undefined') module.exports = { CATALOGUE, RECEPTION, RPID, ORIGINE, lireJeton, chargeCanonique, chargeCatalogue, construireRetour, champsApprobation,
-  lignesAffichage, canon, empreinteCatalogue, empreinteProfil, analyserLot, controlerProfil, empreinteDemandeLot, b64hHex, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u, recupererCle, lireDer, roleDuHandle };
+  lignesAffichage, canon, empreinteCatalogue, empreinteProfil, analyserLot, controlerProfil, empreinteDemandeLot, b64hHex, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u, recupererCle, lireDer, roleDuHandle,
+  ENROLES, enrole, verifierAvecCleEnrolee, donneesSignees };
 </script></body></html>
