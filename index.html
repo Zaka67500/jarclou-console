@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jKEwM+H5pGgszRxyAnmU6nuRdgwElTKPFTHNq+moQrI='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-C9QsfNH8IGSddSKrav2Hu96xiDr/DAF703HJL6F0IDA='; style-src 'sha256-AFY4XsXZLftxqQLIIB/RCWneDiVdsYrKG/hB/aPm7Fk='; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <title>JARCLOU – Console indépendante</title>
 <style>
@@ -26,8 +26,8 @@ const RECEPTION = 'https://pczaka.taileec4fe.ts.net/maint2/retour';
 const TTL_MAX = 3600 + 120;
 // ===== CATALOGUE EMBARQUE (genere par construire_console.py, empreintes reelles) =====
 const CATALOGUE = {
- "version": 1,
- "empreinte_catalogue": "4db2ce97f6ae86f490f08b977dc25aa966f723e5ae9510b2d8a242bfc3348530",
+ "version": 2,
+ "empreinte_catalogue": "0f4da1e70d41b24a3ec7bab5f5d11f903dc79dd37f2fa49fca2d75854b8081cd",
  "operations": {
   "RESIDENT-REDEMARRER": {
    "description": "Arrêter puis relancer la tâche du résident JARCLOU-P0-RACCORDEMENT02, avec contrôle de l'état après relance. Aucun fichier modifié.",
@@ -58,6 +58,61 @@ const CATALOGUE = {
    "empreinte": "1e0d6986c5128e2a947c7e86974ff886d875b5eacdd6843a3efced752c4dee90",
    "retour": null,
    "parametre": null
+  },
+  "INSTALLER-LOT": {
+   "description": "Installer le lot affiché ci-dessous : uniquement les fichiers listés, aux empreintes listées, dans la racine du profil, par l'installateur générique épinglé (compte opérateur, sans élévation). Sauvegarde préalable, contrôle de santé, retour automatique en cas d'échec.",
+   "cibles": [
+    "Fichiers listés ci-dessous, dans la racine du profil",
+    "Configuration épinglée du lanceur (empreintes des seuls fichiers listés)",
+    "Redémarrage du serveur de l'application"
+   ],
+   "empreinte": "7dfce29a2f1e0901f38317866d4ce701bab6d94ddf724300137330cdd5ff2a2c",
+   "retour": "LOT-RETOUR",
+   "parametre": "lot",
+   "mode_lot": "installation"
+  },
+  "LOT-RETOUR": {
+   "description": "Annuler le lot affiché ci-dessous : remettre les fichiers listés à leur empreinte d'avant installation (sauvegarde vérifiée), retirer les fichiers ajoutés, rétablir leurs empreintes dans la configuration du lanceur, puis contrôle de santé.",
+   "cibles": [
+    "Fichiers listés ci-dessous, dans la racine du profil",
+    "Configuration épinglée du lanceur (empreintes des seuls fichiers listés)",
+    "Redémarrage du serveur de l'application"
+   ],
+   "empreinte": "79416a92dc839ce0cfbce51cdcac72d00ea946246ab9e3ee8f4eb81719f5a45f",
+   "retour": null,
+   "parametre": "lot",
+   "mode_lot": "retour"
+  }
+ },
+ "profils": {
+  "MOBILE": {
+   "actif": true,
+   "libelle": "JARCLOU Mobile (application iPhone, serveur du PC)",
+   "racine": "C:\\Users\\admin\\JARCLOU\\APPLICATIONS\\iPhone\\v0.2\\JARCLOU_iPhone_v0.2",
+   "installateur_sha256": "3dbad7a2b398da1d3ef2099ab187d04d5ab254f1204dd6d87ed8e007233cc629",
+   "tache": "JARCLOU-MAINT02-LOT-MOBILE",
+   "lanceur_sha256": "4861e7e8ef9035a6560a7ac9e79c6d389b764f085e12ce68e7bebb7088818d8f",
+   "extensions": [
+    ".css",
+    ".html",
+    ".js",
+    ".json",
+    ".png",
+    ".py",
+    ".txt",
+    ".webmanifest"
+   ],
+   "interdits": [
+    "approvals.py",
+    "reception_mobile.py",
+    "agent_maint02.py",
+    "webauthn_verif.py",
+    "ecdsa_p256.py",
+    "mobile_autostart.py"
+   ],
+   "max_fichiers": 8,
+   "max_octets": 2000000,
+   "empreinte": "c4163e9f08e2ccc487d62fcad0e86733bf8a2ade154246bff216bf69fdb334b3"
   }
  }
 };
@@ -74,14 +129,58 @@ function hex(b) { return Array.from(new Uint8Array(b), v => v.toString(16).padSt
 function b64u(b) { let s = ''; for (const v of new Uint8Array(b)) s += String.fromCharCode(v); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function deB64u(s) { const t = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)); return Uint8Array.from(t, c => c.charCodeAt(0)); }
 async function sha256(data) { return new Uint8Array(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data)); }
+async function empreinteProfil(nom, p) {   // identique a agent_maint02.empreinte_profil
+  return hex(await sha256(canon({ v: 1, nom, actif: !!p.actif, libelle: p.libelle, racine: p.racine, installateur_sha256: p.installateur_sha256,
+    tache: p.tache, lanceur_sha256: p.lanceur_sha256, extensions: p.extensions, interdits: p.interdits, max_fichiers: p.max_fichiers, max_octets: p.max_octets })));
+}
 async function empreinteCatalogue(cat) {
   const ops = {}; for (const k of Object.keys(cat.operations)) ops[k] = cat.operations[k].empreinte;
-  return hex(await sha256(canon({ v: 1, version: cat.version, operations: ops })));
+  if (!cat.profils) return hex(await sha256(canon({ v: 1, version: cat.version, operations: ops })));
+  const prof = {};
+  for (const k of Object.keys(cat.profils)) { if (await empreinteProfil(k, cat.profils[k]) !== cat.profils[k].empreinte) return 'profil-incoherent'; prof[k] = cat.profils[k].empreinte; }
+  return hex(await sha256(canon({ v: 2, version: cat.version, operations: ops, profils: prof })));
 }
+// ----- Lots (v2) : texte canonique JARCLOU-LOT/1|lot|profil|titre|chemin:base:nouveau|... (meme grammaire que l'agent) -----
+const LOT_MAX = 980, LOT_ID = /^L[0-9A-Z][A-Z0-9-]{1,30}$/, PROFIL_ID = /^[A-Z][A-Z0-9-]{1,20}$/, CHEMIN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const TITRE = /^[A-Za-z0-9À-ÖØ-öø-ÿŒœ ',.:()+!?«»’-]{3,100}$/, B64H = /^[A-Za-z0-9_-]{43}$/;
+const RESERVES = ['con', 'prn', 'aux', 'nul'].concat([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap(i => ['com' + i, 'lpt' + i]));
+function b64hHex(s) { if (!B64H.test(s)) throw new Error('empreinte base64url invalide'); const b = deB64u(s); if (b.length !== 32 || b64u(b) !== s) throw new Error('empreinte non canonique'); return hex(b); }
+function analyserLot(texte) {
+  if (typeof texte !== 'string' || !texte.length || texte.length > LOT_MAX) throw new Error('longueur du lot');
+  const p = texte.split('|');
+  if (p.length < 5 || p[0] !== 'JARCLOU-LOT/1') throw new Error('entête du lot');
+  if (!LOT_ID.test(p[1]) || !PROFIL_ID.test(p[2]) || !TITRE.test(p[3]) || p[3] !== p[3].trim()) throw new Error('identifiant, profil ou titre du lot');
+  const fichiers = [], vus = new Set();
+  for (const f of p.slice(4)) {
+    const q = f.split(':'); if (q.length !== 3) throw new Error('entrée de fichier');
+    const [c, b, n] = q;
+    if (!CHEMIN.test(c) || c.endsWith('.') || c.includes('..') || RESERVES.includes(c.split('.')[0].toLowerCase())) throw new Error('chemin refusé : ' + c.slice(0, 64));
+    if (vus.has(c.toLowerCase())) throw new Error('chemin en double : ' + c); vus.add(c.toLowerCase());
+    fichiers.push({ chemin: c, base: b === '-' ? null : b64hHex(b), nouveau: b64hHex(n) });
+  }
+  const noms = fichiers.map(f => f.chemin); if (noms.join('|') !== noms.slice().sort().join('|')) throw new Error('fichiers non triés');
+  return { lot: p[1], profil: p[2], titre: p[3], fichiers };
+}
+function controlerProfil(lot, profil) {   // identique a agent_maint02.controler_profil
+  if (!profil) return 'profil inconnu du catalogue'; if (!profil.actif) return 'profil désactivé';
+  if (lot.fichiers.length > profil.max_fichiers) return 'trop de fichiers';
+  const interdits = profil.interdits.map(x => x.toLowerCase());
+  for (const f of lot.fichiers) {
+    const c = f.chemin.toLowerCase();
+    if (!c.includes('.') || !profil.extensions.includes('.' + c.split('.').pop())) return 'extension hors liste blanche : ' + f.chemin;
+    if (interdits.includes(c)) return 'fichier interdit au profil : ' + f.chemin;
+  }
+  return null;
+}
+async function empreinteDemandeLot(empOp, empProfil, hLot) { return hex(await sha256('JARCLOU-MAINT2-LOT|v2|' + empOp + '|' + empProfil + '|' + hLot)); }
 async function empreinteCourte(raw) { const h = hex(await sha256(raw)).slice(0, 16).toUpperCase(); return h.match(/.{4}/g).join('-'); }
 
-// ----- Jeton : #id.digest.op.empreinte.echeance[.uuid-du-fil] -----
-function lireJeton(fragment, maintenant) {
+// ----- Jeton : #id.digest.op.empreinte.echeance[.uuid-du-fil | .texte du lot en base64url] -----
+// Pour un lot, la console NE CROIT PAS l'empreinte du jeton : elle recalcule empreinte du lot = SHA-256(texte affiche) et
+// empreinte de demande = SHA-256('JARCLOU-MAINT2-LOT|v2|' + empreinte d'operation + '|' + empreinte du profil (catalogue embarque) + '|' + empreinte du lot),
+// qui doit etre egale a l'empreinte du jeton, laquelle entre dans le challenge signe. Ce qui est affiche est donc exactement
+// ce qui est signe ; l'agent refait le meme calcul depuis le registre ET depuis le lot depose.
+async function lireJeton(fragment, maintenant) {
   const now = maintenant === undefined ? Math.floor(Date.now() / 1000) : maintenant;
   const p = String(fragment || '').replace(/^#/, '').split('.');
   if (p.length !== 5 && p.length !== 6) return { erreur: 'jeton mal formé' };
@@ -89,10 +188,22 @@ function lireJeton(fragment, maintenant) {
   if (!HEX32.test(id) || !HEX64.test(digest) || !OPID.test(op) || !HEX64.test(empreinte) || !/^\d{10}$/.test(echeance)) return { erreur: 'jeton invalide' };
   if (!Object.prototype.hasOwnProperty.call(CATALOGUE.operations, op)) return { erreur: 'opération inconnue du catalogue de la console' };
   const m = CATALOGUE.operations[op];
+  const e = Number(echeance);
+  if (m.parametre === 'lot') {
+    if (fil === undefined || !B64U.test(fil) || fil.length > 1400) return { erreur: 'lot absent ou mal formé' };
+    let texte, lot;
+    try { texte = new TextDecoder('utf-8', { fatal: true }).decode(deB64u(fil)); lot = analyserLot(texte); } catch (x) { return { erreur: 'lot invalide : ' + (x && x.message ? x.message : 'format') }; }
+    const profil = CATALOGUE.profils && Object.prototype.hasOwnProperty.call(CATALOGUE.profils, lot.profil) ? CATALOGUE.profils[lot.profil] : null;
+    const motif = controlerProfil(lot, profil); if (motif) return { erreur: motif };
+    const hLot = hex(await sha256(texte));
+    if (await empreinteDemandeLot(m.empreinte, profil.empreinte, hLot) !== empreinte) return { erreur: 'empreinte de la demande différente du lot affiché' };
+    if (e <= now) return { erreur: 'demande expirée' };
+    if (e - now > TTL_MAX) return { erreur: 'échéance trop lointaine' };
+    return { id, digest, op, empreinte, echeance: e, fil: null, manifeste: m, lot, hLot, profil };
+  }
   if (m.empreinte !== empreinte) return { erreur: 'empreinte du manifeste différente du catalogue de la console' };
   if (m.parametre === 'fil') { if (fil === undefined || !UUID.test(fil)) return { erreur: 'fil candidat absent ou invalide' }; }
   else if (fil !== undefined) return { erreur: 'paramètre inattendu pour cette opération' };
-  const e = Number(echeance);
   if (e <= now) return { erreur: 'demande expirée' };
   if (e - now > TTL_MAX) return { erreur: 'échéance trop lointaine' };
   return { id, digest, op, empreinte, echeance: e, fil: m.parametre === 'fil' ? fil : null, manifeste: m };
@@ -105,6 +216,19 @@ function chargeCatalogue(emp) { return 'JARCLOU-MAINT2-CATALOGUE|v1|' + emp; }
 function lignesAffichage(j) {
   const l = ['Opération : ' + j.op, j.manifeste.description];
   if (j.fil) l.push('Nouveau fil : https://chatgpt.com/c/' + j.fil);
+  if (j.lot) {
+    const court = h => h.slice(0, 8), retour = j.manifeste.mode_lot === 'retour';
+    l.push('Lot : ' + j.lot.lot + ' – « ' + j.lot.titre + ' »');
+    l.push('Empreinte du lot : ' + j.hLot.slice(0, 16).toUpperCase().match(/.{4}/g).join('-'));
+    l.push('Profil : ' + j.lot.profil + ' – ' + j.profil.libelle);
+    l.push('Racine : ' + j.profil.racine);
+    l.push('Fichiers touchés (' + j.lot.fichiers.length + ') :');
+    for (const f of j.lot.fichiers) {
+      if (!retour) l.push('• ' + f.chemin + (f.base ? ' : remplacé (' + court(f.base) + ' → ' + court(f.nouveau) + ')' : ' : nouveau fichier (' + court(f.nouveau) + ')'));
+      else l.push('• ' + f.chemin + (f.base ? ' : rétabli (' + court(f.nouveau) + ' → ' + court(f.base) + ')' : ' : retiré (ajouté par le lot)'));
+    }
+    l.push('La console prouve que ces lignes sont celles que vous signez ; elle ne voit pas le contenu des fichiers (contrôlé par empreinte sur le PC).');
+  }
   l.push('Cibles : ' + (j.manifeste.cibles.join(' ; ') || 'aucune'));
   l.push('Retour arrière : ' + (j.manifeste.retour || 'aucun'));
   l.push('Empreinte : ' + j.empreinte.slice(0, 16) + '…');
@@ -281,7 +405,7 @@ async function demarrer() {
   if (empCat !== CATALOGUE.empreinte_catalogue) { zone.append(el('p', 'Refus : catalogue embarqué incohérent.', 'ko')); return; }
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) { }
   if (location.hash.length > 1) {
-    const j = lireJeton(location.hash);
+    const j = await lireJeton(location.hash);
     if (j.erreur) zone.append(el('p', 'Refus : ' + j.erreur, 'ko'));
     else {
       const d = el('div', undefined, 'op'); for (const t of lignesAffichage(j)) d.append(el('p', t));
@@ -330,5 +454,5 @@ async function demarrer() {
 }
 if (typeof document !== 'undefined') demarrer();
 if (typeof module !== 'undefined') module.exports = { CATALOGUE, RECEPTION, RPID, ORIGINE, lireJeton, chargeCanonique, chargeCatalogue, construireRetour, champsApprobation,
-  lignesAffichage, canon, empreinteCatalogue, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u, recupererCle, lireDer, roleDuHandle };
+  lignesAffichage, canon, empreinteCatalogue, empreinteProfil, analyserLot, controlerProfil, empreinteDemandeLot, b64hHex, empreinteCourte, cleDepuisSpki, cleDepuisAttestation, cbor, hex, b64u, deB64u, recupererCle, lireDer, roleDuHandle };
 </script></body></html>
